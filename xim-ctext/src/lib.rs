@@ -132,18 +132,21 @@ impl Set94 {
         }
     }
 
-    fn decode(self, codes: &[u8], out: &mut String) {
-        // The EUC encodings hold these sets with the high bit set.
-        let euc = || codes.iter().map(|code| code | 0x80).collect::<Vec<u8>>();
+    /// Decodes a run of graphic bytes of this set. The high bit of each byte is ignored,
+    /// so the run can come from GL or from GR.
+    fn decode(self, bytes: &[u8], out: &mut String) {
+        let codes = bytes.iter().map(|byte| byte & 0x7f);
+        // The EUC encodings hold the multibyte sets with the high bit set.
+        let euc = || bytes.iter().map(|byte| byte | 0x80).collect::<Vec<u8>>();
 
         match self {
-            Self::Ascii => out.extend(codes.iter().map(|&code| char::from(code))),
-            Self::JisRoman => out.extend(codes.iter().map(|&code| match code {
+            Self::Ascii => out.extend(codes.map(char::from)),
+            Self::JisRoman => out.extend(codes.map(|code| match code {
                 b'\\' => '¥',
                 b'~' => '‾',
                 _ => char::from(code),
             })),
-            Self::JisKatakana => out.extend(codes.iter().map(|&code| {
+            Self::JisKatakana => out.extend(codes.map(|code| {
                 match code {
                     0x21..=0x5f => char::from_u32(0xff40 + u32::from(code)),
                     _ => None,
@@ -153,35 +156,37 @@ impl Set94 {
             Self::Gb2312 => {
                 out.push_str(&encoding_rs::GBK.decode_without_bom_handling(&euc()).0);
             }
-            Self::JisX0208 => {
-                let euc_jp = euc();
-                let decoded = encoding_rs::EUC_JP.decode_without_bom_handling(&euc_jp).0;
-                // Each pair, and a trailing unpaired byte, decodes to exactly one character.
-                for (pair, decoded) in codes.chunks(2).zip(decoded.chars()) {
-                    out.push(match pair {
-                        // encoding_rs maps these the way Windows does. X clients use the
-                        // JIS mapping, so that is what the sender meant.
-                        [0x21, 0x41] => '〜',
-                        [0x21, 0x42] => '‖',
-                        [0x21, 0x5d] => '−',
-                        [0x21, 0x71] => '¢',
-                        [0x21, 0x72] => '£',
-                        [0x22, 0x4c] => '¬',
-                        _ => decoded,
-                    });
-                }
-            }
             Self::KsC5601 => {
                 out.push_str(&encoding_rs::EUC_KR.decode_without_bom_handling(&euc()).0);
             }
-            Self::JisX0212 => {
+            Self::JisX0208 | Self::JisX0212 => {
                 // EUC-JP marks each JIS X 0212 character with a 0x8f prefix.
-                let mut euc_jp = Vec::with_capacity(codes.len() / 2 * 3 + 2);
-                for pair in codes.chunks(2) {
-                    euc_jp.push(0x8f);
-                    euc_jp.extend(pair.iter().map(|code| code | 0x80));
+                let prefix = matches!(self, Self::JisX0212).then_some(0x8f);
+                let mut euc_jp = Vec::with_capacity(bytes.len() * 2);
+                for pair in bytes.chunks(2) {
+                    euc_jp.extend(prefix);
+                    euc_jp.extend(pair.iter().map(|byte| byte | 0x80));
                 }
-                out.push_str(&encoding_rs::EUC_JP.decode_without_bom_handling(&euc_jp).0);
+                let decoded = encoding_rs::EUC_JP.decode_without_bom_handling(&euc_jp).0;
+
+                // Each pair, and a trailing unpaired byte, decodes to exactly one character.
+                for (pair, decoded) in bytes.chunks(2).zip(decoded.chars()) {
+                    let code = pair
+                        .iter()
+                        .fold(0, |code, byte| code << 8 | u16::from(byte & 0x7f));
+                    out.push(match (self, code) {
+                        // encoding_rs maps these the way Windows does. X clients use the
+                        // JIS mapping, so that is what the sender meant.
+                        (Self::JisX0208, 0x2141) => '〜',
+                        (Self::JisX0208, 0x2142) => '‖',
+                        (Self::JisX0208, 0x215d) => '−',
+                        (Self::JisX0208, 0x2171) => '¢',
+                        (Self::JisX0208, 0x2172) => '£',
+                        (Self::JisX0208, 0x224c) => '¬',
+                        (Self::JisX0212, 0x2237) => '~',
+                        _ => decoded,
+                    });
+                }
             }
         }
     }
@@ -234,8 +239,7 @@ impl GrSet {
                     if index > 0 {
                         out.push(char::REPLACEMENT_CHARACTER);
                     }
-                    let codes: Vec<u8> = part.iter().map(|byte| byte & 0x7f).collect();
-                    set.decode(&codes, out);
+                    set.decode(part, out);
                 }
             }
         }
@@ -287,7 +291,11 @@ impl Decoder {
 
     fn decode(&self, text: &[u8], out: &mut String) -> Result<(), DecodeError> {
         if self.utf8 {
-            out.push_str(&String::from_utf8(text.to_vec())?);
+            match core::str::from_utf8(text) {
+                Ok(text) => out.push_str(text),
+                // `DecodeError::Utf8Error` holds the error of `String::from_utf8`.
+                Err(_) => out.push_str(&String::from_utf8(text.to_vec())?),
+            }
             return Ok(());
         }
 
@@ -312,8 +320,11 @@ impl Decoder {
 /// - GB 2312, JIS X 0208, JIS X 0212 and KS C 5601, designated to GL or to GR
 /// - UTF-8 between `ESC % G` and `ESC % @`
 ///
-/// A byte sequence that is not a character of the designated set decodes to U+FFFD.
-/// An escape sequence that is not known is kept in the output as text.
+/// The multibyte sets are decoded with the tables of [`encoding_rs`], which also hold
+/// common vendor extensions of them. Bytes those tables cannot decode become U+FFFD.
+///
+/// An escape sequence that is not known is not interpreted: it and the bytes up to the
+/// next ESC are put in the output as ISO 8859-1 text, without the ESC.
 ///
 /// # Errors
 ///
@@ -725,6 +736,40 @@ mod tests {
             crate::compound_text_to_utf8(b"\x1b$)D\xb0\xa1\xb0\xa2")?,
             "丂丄"
         );
+        // TILDE is U+007E in the JIS mapping, which libX11 uses; encoding_rs has U+FF5E.
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b$(D\x22\x37")?, "~");
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b$)D\xa2\xb7")?, "~");
+        Ok(())
+    }
+
+    #[test]
+    fn every_jis_pair_decodes_to_one_character() -> Result<(), crate::DecodeError> {
+        // The JIS mapping fix-ups pair each code with one decoded character, so a code
+        // without a character must still give exactly one (U+FFFD).
+        for set in [b'B', b'D'] {
+            for first in 0x21..=0x7e {
+                for second in 0x21..=0x7e {
+                    let input = [0x1b, b'$', b'(', set, first, second, 0x30, 0x21];
+                    let decoded = crate::compound_text_to_utf8(&input)?;
+                    let expected_last = if set == b'B' { '亜' } else { '丂' };
+                    assert_eq!(
+                        (decoded.chars().count(), decoded.chars().last()),
+                        (2, Some(expected_last)),
+                        "set {} code {first:02x}{second:02x}",
+                        set as char
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bytes_outside_a_94_set_in_gr_become_replacement() -> Result<(), crate::DecodeError> {
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b$)C\xa0\xb0\xa1\xff\xb0\xa1")?,
+            "\u{fffd}가\u{fffd}가"
+        );
         Ok(())
     }
 
@@ -790,6 +835,15 @@ mod tests {
             crate::compound_text_to_utf8(b"\x1b%G\xe3\x81\x82\x1b$(BF|\x1b%@F|")?,
             "あF|日"
         );
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%Gx\x1b$(B\xe3\x81\x82\x1b%@")?,
+            "xあ"
+        );
+        // So bytes of the designated set are not valid there.
+        assert!(matches!(
+            crate::compound_text_to_utf8(b"\x1b%G\x1b(B\xe9"),
+            Err(crate::DecodeError::Utf8Error(_))
+        ));
         Ok(())
     }
 }

@@ -1,7 +1,10 @@
 //! Regressions for inputs that `cargo fuzz` (fuzz/) found. Malformed input must give
 //! an `Err`, and every value must write exactly `size()` bytes.
 
-use xim_parser::{Extension, Request, StatusTextContent, XimWrite, read, write_to_vec};
+use xim_parser::{
+    Extension, HotKeyState, HotKeyTriggers, Request, StatusTextContent, TriggerKey, XimWrite, read,
+    write_to_vec,
+};
 
 /// A list length larger than the rest of the input underflowed `reader.cursor() - len`
 /// and panicked. One case per list shape: 2-byte length (`@list`), 2-byte length
@@ -95,4 +98,41 @@ fn extension_size_pads_name_to_offset() {
     assert_eq!(reply.size(), 16);
     assert_eq!(write_to_vec(&reply), expected);
     assert_eq!(read::<Request>(&expected).unwrap(), reply);
+}
+
+fn trigger_key(keysym: u32) -> TriggerKey {
+    TriggerKey {
+        keysym,
+        modifier: 4,
+        modifier_mask: 4,
+    }
+}
+
+/// Spec `XIMHotKeyTriggers`: `n` as CARD32, `n` XIMTRIGGERKEY (12 bytes each), then
+/// `n` XIMHOTKEYSTATE (4 bytes each), the i-th state for the i-th key.
+fn hot_key_triggers_bytes(triggers: &[(TriggerKey, HotKeyState)]) -> Vec<u8> {
+    let mut out = (triggers.len() as u32).to_ne_bytes().to_vec();
+    for (key, _) in triggers {
+        for word in [key.keysym, key.modifier, key.modifier_mask] {
+            out.extend(word.to_ne_bytes());
+        }
+    }
+    for (_, state) in triggers {
+        out.extend((*state as u32).to_ne_bytes());
+    }
+    out
+}
+
+/// `HotKeyTriggers::read` stored every state into `out[n]`, one past the end, so any
+/// input with at least one trigger panicked.
+#[test]
+fn hot_key_triggers_read_pairs_states_with_keys() {
+    let triggers = vec![
+        (trigger_key(0x20), HotKeyState::On),
+        (trigger_key(0xff21), HotKeyState::Off),
+    ];
+    assert_eq!(
+        read::<HotKeyTriggers>(&hot_key_triggers_bytes(&triggers)).unwrap(),
+        HotKeyTriggers { triggers }
+    );
 }

@@ -136,3 +136,19 @@ fn hot_key_triggers_read_pairs_states_with_keys() {
         HotKeyTriggers { triggers }
     );
 }
+
+/// `HotKeyTriggers::size` counted 8 bytes per trigger, but write emits 16 (a 12-byte
+/// key and a 4-byte state), so write ran past a buffer sized from size().
+#[test]
+fn hot_key_triggers_size_counts_key_and_state() {
+    let value = HotKeyTriggers {
+        triggers: vec![
+            (trigger_key(0x20), HotKeyState::On),
+            (trigger_key(0xff21), HotKeyState::Off),
+        ],
+    };
+    let expected = hot_key_triggers_bytes(&value.triggers);
+    assert_eq!(expected.len(), 4 + 2 * 16);
+    assert_eq!(value.size(), expected.len());
+    assert_eq!(write_to_vec(&value), expected);
+}

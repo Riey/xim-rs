@@ -427,7 +427,8 @@ impl XimWrite for HotKeyTriggers {
     }
 
     fn size(&self) -> usize {
-        self.triggers.len() * 8 + 4
+        // the count, then 12 bytes of TriggerKey and 4 of HotKeyState per trigger
+        4 + self.triggers.len() * (12 + 4)
     }
 }
 

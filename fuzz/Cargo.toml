@@ -1,0 +1,50 @@
+[package]
+name = "xim-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+xim-parser = { path = "../xim-parser" }
+xim-ctext = { path = "../xim-ctext" }
+
+# The repository root is a workspace; this keeps fuzz/ out of it without
+# touching the root manifest.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "parser_request"
+path = "fuzz_targets/parser_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parser_values"
+path = "fuzz_targets/parser_values.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ctext_decode"
+path = "fuzz_targets/ctext_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ctext_roundtrip"
+path = "fuzz_targets/ctext_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

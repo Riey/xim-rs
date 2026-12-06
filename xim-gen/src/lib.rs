@@ -170,9 +170,7 @@ impl StructFormat {
         writeln!(out, "let mut content_size = 0;")?;
 
         for field in self.body.iter() {
-            write!(out, "content_size += ")?;
-            field.ty.size(&format!("self.{}", field.name), out)?;
-            writeln!(out, ";")?;
+            field.ty.add_size(&format!("self.{}", field.name), out)?;
         }
 
         writeln!(out, "content_size")?;
@@ -389,9 +387,7 @@ impl XimFormat {
             writeln!(out, "}} => {{")?;
 
             for field in req.body.iter() {
-                write!(out, "content_size += ")?;
-                field.ty.size(&field.name, out)?;
-                writeln!(out, ";")?;
+                field.ty.add_size(&field.name, out)?;
             }
 
             writeln!(out, "}}")?;

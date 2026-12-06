@@ -1,7 +1,7 @@
 //! Regressions for inputs that `cargo fuzz` (fuzz/) found. Malformed input must give
 //! an `Err`, and every value must write exactly `size()` bytes.
 
-use xim_parser::{Request, StatusTextContent, read};
+use xim_parser::{Extension, Request, StatusTextContent, XimWrite, read, write_to_vec};
 
 /// A list length larger than the rest of the input underflowed `reader.cursor() - len`
 /// and panicked. One case per list shape: 2-byte length (`@list`), 2-byte length
@@ -17,4 +17,82 @@ fn list_length_past_input_end_is_err() {
     // StatusTextContent: status, empty status_string and its pad, feedbacks claiming
     // 0xffff bytes
     assert!(read::<StatusTextContent>(&[0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0]).is_err());
+}
+
+/// `QueryExtension` padded its extension list as if the list started 4-aligned, but
+/// it starts 2 bytes in (after input-method-ID) and read/write pad to the offset:
+/// spec `XIM_QUERY_EXTENSION` is `2 + 2 + n` bytes then `Pad(n)`. size() was 2 bytes
+/// short when `n % 4` is 1 or 2 (write then ran past the buffer that `write_to_vec`
+/// sized from it) and 2 bytes long when it is 0 or 3.
+#[test]
+fn query_extension_size_pads_list_to_offset() {
+    for name in ["a", "ab", "abc", "abcd"] {
+        let req = Request::QueryExtension {
+            input_method_id: 1,
+            extensions: vec![name.into()],
+        };
+        let n = 1 + name.len(); // one string1: length byte and name
+        let pad = [0u8; 3];
+        let body = [
+            &1u16.to_ne_bytes()[..],
+            &(n as u16).to_ne_bytes(),
+            &[name.len() as u8],
+            name.as_bytes(),
+            &pad[..(4 - n % 4) % 4],
+        ]
+        .concat();
+        let expected = [
+            &[40, 0][..],
+            &((body.len() / 4) as u16).to_ne_bytes(),
+            &body,
+        ]
+        .concat();
+        assert_eq!(req.size(), expected.len(), "{name:?}");
+        assert_eq!(write_to_vec(&req), expected, "{name:?}");
+        assert_eq!(read::<Request>(&expected).unwrap(), req, "{name:?}");
+    }
+}
+
+/// `Extension` padded its name as if the name started 4-aligned, but it starts 2
+/// bytes in: spec `EXT` is `1 + 1 + 2 + n` bytes then `Pad(n)`. size() was 6 for a
+/// 2-byte name that writes 8, and `QueryExtensionReply` summed it into both its
+/// size() and the list length it writes.
+#[test]
+fn extension_size_pads_name_to_offset() {
+    let ext = Extension {
+        major_opcode: 128,
+        minor_opcode: 0,
+        name: "ab".into(),
+    };
+    let ext_bytes = [&[128, 0][..], &2u16.to_ne_bytes(), b"ab", &[0, 0]].concat();
+    assert_eq!(ext.size(), 8);
+    assert_eq!(write_to_vec(&ext), ext_bytes);
+    assert_eq!(read::<Extension>(&ext_bytes).unwrap(), ext);
+
+    let empty = Extension {
+        major_opcode: 128,
+        minor_opcode: 0,
+        name: String::new(),
+    };
+    assert_eq!(empty.size(), 4);
+    assert_eq!(
+        write_to_vec(&empty),
+        [&[128, 0][..], &0u16.to_ne_bytes()].concat()
+    );
+
+    let reply = Request::QueryExtensionReply {
+        input_method_id: 1,
+        extensions: vec![ext.clone()],
+    };
+    let expected = [
+        &[41, 0][..],
+        &3u16.to_ne_bytes(), // body length in 4-byte units
+        &1u16.to_ne_bytes(),
+        &8u16.to_ne_bytes(), // byte length of the extension list
+        &ext_bytes,
+    ]
+    .concat();
+    assert_eq!(reply.size(), 16);
+    assert_eq!(write_to_vec(&reply), expected);
+    assert_eq!(read::<Request>(&expected).unwrap(), reply);
 }

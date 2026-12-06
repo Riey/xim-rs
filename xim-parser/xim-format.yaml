@@ -185,7 +185,7 @@ Structs:
     - "name @pad AttributeName"
   Attribute:
     - "id u16"
-    - "value @padadd2 xstring"
+    - "value @pad xstring"
   Extension:
     - "major_opcode u8"
     - "minor_opcode u8"
@@ -355,7 +355,7 @@ Requests:
     minor_opcode: ~
     body:
       - "input_method_id u16"
-      - "encodings @padadd2 @list string1"
+      - "encodings @pad @list string1"
       - "encoding_infos @list22 @pad string"
 
   EncodingNegotiationReply:
@@ -398,7 +398,7 @@ Requests:
     minor_opcode: ~
     body:
       - "input_method_id u16"
-      - "im_attributes @padadd2 @list u16"
+      - "im_attributes @pad @list u16"
 
   GetImValuesReply:
     major_opcode: 45

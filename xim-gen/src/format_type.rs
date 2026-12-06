@@ -33,9 +33,11 @@ impl FormatType {
                 write!(out, "; reader.pad4()?; inner }}")?;
             }
             FormatType::List(inner, prefix, len) => {
+                // `len` comes from the input: a length past the end of the input is
+                // an error, not an underflow
                 writeln!(
                     out,
-                    "{{ let mut out = Vec::new(); let len = u{}::read(reader)? as usize; let end = reader.cursor() - len;",
+                    "{{ let mut out = Vec::new(); let len = u{}::read(reader)? as usize; let end = reader.cursor().checked_sub(len).ok_or(ReadError::EndOfStream)?;",
                     len * 8
                 )?;
                 if *prefix > 0 {

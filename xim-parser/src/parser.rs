@@ -1066,7 +1066,10 @@ impl XimRead for StatusTextContent {
             feedbacks: {
                 let mut out = Vec::new();
                 let len = u16::read(reader)? as usize;
-                let end = reader.cursor() - len;
+                let end = reader
+                    .cursor()
+                    .checked_sub(len)
+                    .ok_or(ReadError::EndOfStream)?;
                 u16::read(reader)?;
                 while reader.cursor() > end {
                     out.push(Feedback::read(reader)?);
@@ -1685,7 +1688,10 @@ impl XimRead for Request {
                 client_auth_protocol_names: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push({
                             let inner = {
@@ -1708,7 +1714,10 @@ impl XimRead for Request {
                 ic_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
                     }
@@ -1735,7 +1744,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push({
                                 let len = u8::read(reader)?;
@@ -1750,7 +1762,10 @@ impl XimRead for Request {
                 encoding_infos: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push({
@@ -1807,7 +1822,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push(u16::read(reader)?);
                         }
@@ -1823,7 +1841,10 @@ impl XimRead for Request {
                 ic_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
@@ -1837,7 +1858,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push(u16::read(reader)?);
                         }
@@ -1852,7 +1876,10 @@ impl XimRead for Request {
                 im_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
                     }
@@ -1874,7 +1901,10 @@ impl XimRead for Request {
                 im_attrs: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attr::read(reader)?);
                     }
@@ -1883,7 +1913,10 @@ impl XimRead for Request {
                 ic_attrs: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Attr::read(reader)?);
@@ -1925,7 +1958,10 @@ impl XimRead for Request {
                 feedbacks: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Feedback::read(reader)?);
@@ -1953,7 +1989,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push({
                                 let len = u8::read(reader)?;
@@ -1971,7 +2010,10 @@ impl XimRead for Request {
                 extensions: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Extension::read(reader)?);
                     }
@@ -1987,7 +2029,10 @@ impl XimRead for Request {
                 on_keys: {
                     let mut out = Vec::new();
                     let len = u32::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(TriggerKey::read(reader)?);
                     }
@@ -1996,7 +2041,10 @@ impl XimRead for Request {
                 off_keys: {
                     let mut out = Vec::new();
                     let len = u32::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(TriggerKey::read(reader)?);
                     }
@@ -2035,7 +2083,10 @@ impl XimRead for Request {
                 ic_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
@@ -2052,7 +2103,10 @@ impl XimRead for Request {
                 attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
                     }

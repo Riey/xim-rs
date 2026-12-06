@@ -324,7 +324,7 @@ impl XimRead for CommitData {
                 reader.pad4()?;
                 Ok(Self::Chars {
                     commited: bytes.to_vec(),
-                    syncronous: ty == 5,
+                    syncronous: ty == 3,
                 })
             }
             4 | 5 => {
@@ -332,7 +332,7 @@ impl XimRead for CommitData {
                 let keysym = reader.u32()?;
                 Ok(Self::Keysym {
                     keysym,
-                    syncronous: ty == 3,
+                    syncronous: ty == 5,
                 })
             }
             6 | 7 => {
@@ -399,14 +399,19 @@ impl XimWrite for CommitData {
 impl XimRead for HotKeyTriggers {
     fn read(reader: &mut Reader) -> Result<Self, ReadError> {
         let n = reader.u32()? as usize;
+        // Each trigger takes 16 bytes, a 12-byte key and a 4-byte state. Refuse a
+        // count the rest of the input cannot hold before allocating for it.
+        if n > reader.cursor() / 16 {
+            return Err(reader.eos());
+        }
         let mut out = Vec::with_capacity(n);
 
         for _ in 0..n {
             out.push((TriggerKey::read(reader)?, HotKeyState::Off));
         }
 
-        for _ in 0..n {
-            out[n].1 = HotKeyState::read(reader)?;
+        for (_, state) in out.iter_mut() {
+            *state = HotKeyState::read(reader)?;
         }
 
         Ok(Self { triggers: out })
@@ -427,7 +432,8 @@ impl XimWrite for HotKeyTriggers {
     }
 
     fn size(&self) -> usize {
-        self.triggers.len() * 8 + 4
+        // the count, then 12 bytes of TriggerKey and 4 of HotKeyState per trigger
+        4 + self.triggers.len() * (12 + 4)
     }
 }
 
@@ -881,7 +887,7 @@ impl XimWrite for Attr {
         let mut content_size = 0;
         content_size += self.id.size();
         content_size += self.ty.size();
-        content_size += with_pad4(self.name.size() - 0);
+        content_size = with_pad4(content_size + self.name.size());
         content_size
     }
 }
@@ -915,7 +921,7 @@ impl XimWrite for Attribute {
     fn size(&self) -> usize {
         let mut content_size = 0;
         content_size += self.id.size();
-        content_size += with_pad4(self.value.len() + 2 - 2) + 2;
+        content_size = with_pad4(content_size + self.value.len() + 2);
         content_size
     }
 }
@@ -953,7 +959,7 @@ impl XimWrite for Extension {
         let mut content_size = 0;
         content_size += self.major_opcode.size();
         content_size += self.minor_opcode.size();
-        content_size += with_pad4(self.name.len() + 2 + 0 - 0);
+        content_size = with_pad4(content_size + self.name.len() + 2 + 0);
         content_size
     }
 }
@@ -983,7 +989,7 @@ impl XimWrite for FontSet {
     }
     fn size(&self) -> usize {
         let mut content_size = 0;
-        content_size += with_pad4(self.name.len() + 2 + 0 - 0);
+        content_size = with_pad4(content_size + self.name.len() + 2 + 0);
         content_size
     }
 }
@@ -1066,7 +1072,10 @@ impl XimRead for StatusTextContent {
             feedbacks: {
                 let mut out = Vec::new();
                 let len = u16::read(reader)? as usize;
-                let end = reader.cursor() - len;
+                let end = reader
+                    .cursor()
+                    .checked_sub(len)
+                    .ok_or(ReadError::EndOfStream)?;
                 u16::read(reader)?;
                 while reader.cursor() > end {
                     out.push(Feedback::read(reader)?);
@@ -1092,7 +1101,7 @@ impl XimWrite for StatusTextContent {
     fn size(&self) -> usize {
         let mut content_size = 0;
         content_size += self.status.size();
-        content_size += with_pad4(self.status_string.len() + 2 + 0 - 0);
+        content_size = with_pad4(content_size + self.status_string.len() + 2 + 0);
         content_size += self.feedbacks.iter().map(|e| e.size()).sum::<usize>() + 2 + 2;
         content_size
     }
@@ -1685,7 +1694,10 @@ impl XimRead for Request {
                 client_auth_protocol_names: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push({
                             let inner = {
@@ -1708,7 +1720,10 @@ impl XimRead for Request {
                 ic_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
                     }
@@ -1735,7 +1750,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push({
                                 let len = u8::read(reader)?;
@@ -1750,7 +1768,10 @@ impl XimRead for Request {
                 encoding_infos: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push({
@@ -1807,7 +1828,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push(u16::read(reader)?);
                         }
@@ -1823,7 +1847,10 @@ impl XimRead for Request {
                 ic_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
@@ -1837,7 +1864,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push(u16::read(reader)?);
                         }
@@ -1852,7 +1882,10 @@ impl XimRead for Request {
                 im_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
                     }
@@ -1874,7 +1907,10 @@ impl XimRead for Request {
                 im_attrs: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attr::read(reader)?);
                     }
@@ -1883,7 +1919,10 @@ impl XimRead for Request {
                 ic_attrs: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Attr::read(reader)?);
@@ -1925,7 +1964,10 @@ impl XimRead for Request {
                 feedbacks: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Feedback::read(reader)?);
@@ -1953,7 +1995,10 @@ impl XimRead for Request {
                     let inner = {
                         let mut out = Vec::new();
                         let len = u16::read(reader)? as usize;
-                        let end = reader.cursor() - len;
+                        let end = reader
+                            .cursor()
+                            .checked_sub(len)
+                            .ok_or(ReadError::EndOfStream)?;
                         while reader.cursor() > end {
                             out.push({
                                 let len = u8::read(reader)?;
@@ -1971,7 +2016,10 @@ impl XimRead for Request {
                 extensions: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Extension::read(reader)?);
                     }
@@ -1987,7 +2035,10 @@ impl XimRead for Request {
                 on_keys: {
                     let mut out = Vec::new();
                     let len = u32::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(TriggerKey::read(reader)?);
                     }
@@ -1996,7 +2047,10 @@ impl XimRead for Request {
                 off_keys: {
                     let mut out = Vec::new();
                     let len = u32::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(TriggerKey::read(reader)?);
                     }
@@ -2035,7 +2089,10 @@ impl XimRead for Request {
                 ic_attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     u16::read(reader)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
@@ -2052,7 +2109,10 @@ impl XimRead for Request {
                 attributes: {
                     let mut out = Vec::new();
                     let len = u16::read(reader)? as usize;
-                    let end = reader.cursor() - len;
+                    let end = reader
+                        .cursor()
+                        .checked_sub(len)
+                        .ok_or(ReadError::EndOfStream)?;
                     while reader.cursor() > end {
                         out.push(Attribute::read(reader)?);
                     }
@@ -2180,7 +2240,7 @@ impl XimWrite for Request {
                 client_minor_protocol_version.write(writer);
                 ((client_auth_protocol_names
                     .iter()
-                    .map(|e| with_pad4(e.len() + 2 + 0 - 0))
+                    .map(|e| with_pad4(e.len() + 2 + 0))
                     .sum::<usize>()
                     + 0
                     + 2
@@ -2275,7 +2335,7 @@ impl XimWrite for Request {
                 writer.write_pad4();
                 ((encoding_infos
                     .iter()
-                    .map(|e| with_pad4(e.len() + 2 + 0 - 0))
+                    .map(|e| with_pad4(e.len() + 2 + 0))
                     .sum::<usize>()
                     + 2
                     + 2
@@ -2822,7 +2882,7 @@ impl XimWrite for Request {
                 content_size += client_minor_protocol_version.size();
                 content_size += client_auth_protocol_names
                     .iter()
-                    .map(|e| with_pad4(e.len() + 2 + 0 - 0))
+                    .map(|e| with_pad4(e.len() + 2 + 0))
                     .sum::<usize>()
                     + 0
                     + 2;
@@ -2870,12 +2930,12 @@ impl XimWrite for Request {
                 encoding_infos,
             } => {
                 content_size += input_method_id.size();
-                content_size +=
-                    with_pad4(encodings.iter().map(|e| e.len() + 1 + 0).sum::<usize>() + 0 + 2 - 2)
-                        + 2;
+                content_size = with_pad4(
+                    content_size + encodings.iter().map(|e| e.len() + 1 + 0).sum::<usize>() + 0 + 2,
+                );
                 content_size += encoding_infos
                     .iter()
-                    .map(|e| with_pad4(e.len() + 2 + 0 - 0))
+                    .map(|e| with_pad4(e.len() + 2 + 0))
                     .sum::<usize>()
                     + 2
                     + 2;
@@ -2900,7 +2960,7 @@ impl XimWrite for Request {
                 content_size += input_context_id.size();
                 content_size += flag.size();
                 content_size += code.size();
-                content_size += with_pad4(detail.len() + 2 + 2 - 0);
+                content_size = with_pad4(content_size + detail.len() + 2 + 2);
             }
             Request::ForwardEvent {
                 input_method_id,
@@ -2929,8 +2989,9 @@ impl XimWrite for Request {
             } => {
                 content_size += input_method_id.size();
                 content_size += input_context_id.size();
-                content_size +=
-                    with_pad4(ic_attributes.iter().map(|e| e.size()).sum::<usize>() + 0 + 2 - 0);
+                content_size = with_pad4(
+                    content_size + ic_attributes.iter().map(|e| e.size()).sum::<usize>() + 0 + 2,
+                );
             }
             Request::GetIcValuesReply {
                 input_method_id,
@@ -2946,9 +3007,9 @@ impl XimWrite for Request {
                 im_attributes,
             } => {
                 content_size += input_method_id.size();
-                content_size +=
-                    with_pad4(im_attributes.iter().map(|e| e.size()).sum::<usize>() + 0 + 2 - 2)
-                        + 2;
+                content_size = with_pad4(
+                    content_size + im_attributes.iter().map(|e| e.size()).sum::<usize>() + 0 + 2,
+                );
             }
             Request::GetImValuesReply {
                 input_method_id,
@@ -2958,7 +3019,7 @@ impl XimWrite for Request {
                 content_size += im_attributes.iter().map(|e| e.size()).sum::<usize>() + 0 + 2;
             }
             Request::Open { locale } => {
-                content_size += with_pad4(locale.len() + 1 + 0 - 0);
+                content_size = with_pad4(content_size + locale.len() + 1 + 0);
             }
             Request::OpenReply {
                 input_method_id,
@@ -3014,7 +3075,7 @@ impl XimWrite for Request {
                 content_size += chg_first.size();
                 content_size += chg_length.size();
                 content_size += status.size();
-                content_size += with_pad4(preedit_string.len() + 2 - 0);
+                content_size = with_pad4(content_size + preedit_string.len() + 2);
                 content_size += feedbacks.iter().map(|e| e.size()).sum::<usize>() + 2 + 2;
             }
             Request::PreeditStart {
@@ -3047,8 +3108,11 @@ impl XimWrite for Request {
                 extensions,
             } => {
                 content_size += input_method_id.size();
-                content_size += with_pad4(
-                    extensions.iter().map(|e| e.len() + 1 + 0).sum::<usize>() + 0 + 2 - 0,
+                content_size = with_pad4(
+                    content_size
+                        + extensions.iter().map(|e| e.len() + 1 + 0).sum::<usize>()
+                        + 0
+                        + 2,
                 );
             }
             Request::QueryExtensionReply {
@@ -3081,7 +3145,7 @@ impl XimWrite for Request {
             } => {
                 content_size += input_method_id.size();
                 content_size += input_context_id.size();
-                content_size += with_pad4(preedit_string.len() + 2 - 0);
+                content_size = with_pad4(content_size + preedit_string.len() + 2);
             }
             Request::SetEventMask {
                 input_method_id,

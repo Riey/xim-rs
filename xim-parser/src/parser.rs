@@ -399,6 +399,11 @@ impl XimWrite for CommitData {
 impl XimRead for HotKeyTriggers {
     fn read(reader: &mut Reader) -> Result<Self, ReadError> {
         let n = reader.u32()? as usize;
+        // Each trigger takes 16 bytes, a 12-byte key and a 4-byte state. Refuse a
+        // count the rest of the input cannot hold before allocating for it.
+        if n > reader.cursor() / 16 {
+            return Err(reader.eos());
+        }
         let mut out = Vec::with_capacity(n);
 
         for _ in 0..n {

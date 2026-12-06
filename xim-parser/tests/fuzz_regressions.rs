@@ -56,6 +56,63 @@ fn query_extension_size_pads_list_to_offset() {
     }
 }
 
+/// Spec XIM_ENCODING_NEGOTIATION, byte for byte: the LISTofSTR starts 4 bytes into
+/// the body and is followed by `Pad(n)`; each ENCODINGINFO is `2 + n` bytes then
+/// `Pad(2 + n)`, padded from its own start, which is 4-aligned because the list
+/// starts aligned and every element before it ends aligned. One case per `n % 4`
+/// on both sides. `@padadd2` was on the LISTofSTR, never on ENCODINGINFO.
+#[test]
+fn encoding_negotiation_matches_spec_layout() {
+    let pad = [0u8; 3];
+    let pad_to_4 = |len: usize| &pad[..(4 - len % 4) % 4];
+    for name in ["a", "ab", "abc", "abcd"] {
+        for info in ["", "x", "xy", "xyz"] {
+            let infos = [info, "COMPOUND_TEXT"];
+            let req = Request::EncodingNegotiation {
+                input_method_id: 1,
+                encodings: vec![name.into()],
+                encoding_infos: infos.iter().map(|&s| s.into()).collect(),
+            };
+            let n = 1 + name.len(); // one STR: length byte and name
+            let info_bytes = infos
+                .iter()
+                .flat_map(|s| {
+                    [
+                        &(s.len() as u16).to_ne_bytes()[..],
+                        s.as_bytes(),
+                        pad_to_4(2 + s.len()),
+                    ]
+                    .concat()
+                })
+                .collect::<Vec<u8>>();
+            let body = [
+                &1u16.to_ne_bytes()[..],
+                &(n as u16).to_ne_bytes(),
+                &[name.len() as u8],
+                name.as_bytes(),
+                pad_to_4(n),
+                &(info_bytes.len() as u16).to_ne_bytes(),
+                &[0, 0],
+                &info_bytes,
+            ]
+            .concat();
+            let expected = [
+                &[38, 0][..],
+                &((body.len() / 4) as u16).to_ne_bytes(),
+                &body,
+            ]
+            .concat();
+            assert_eq!(req.size(), expected.len(), "{name:?} {info:?}");
+            assert_eq!(write_to_vec(&req), expected, "{name:?} {info:?}");
+            assert_eq!(
+                read::<Request>(&expected).unwrap(),
+                req,
+                "{name:?} {info:?}"
+            );
+        }
+    }
+}
+
 /// `Extension` padded its name as if the name started 4-aligned, but it starts 2
 /// bytes in: spec `EXT` is `1 + 1 + 2 + n` bytes then `Pad(n)`. size() was 6 for a
 /// 2-byte name that writes 8, and `QueryExtensionReply` summed it into both its

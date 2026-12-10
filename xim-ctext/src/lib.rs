@@ -310,6 +310,55 @@ impl Decoder {
     }
 }
 
+/// Splits an extended segment off `bytes`, which follow an ESC. Returns the segment's
+/// encoding name and text, and the bytes after the segment, or `None` if `bytes` do not
+/// start an extended segment.
+///
+/// An extended segment is `ESC % / F M L name STX text`, where F is `0` to `4` and the
+/// two bytes M and L give the length of `name STX text` as `(M - 0x80) * 128 + (L - 0x80)`.
+/// Xlib writes the character sets that have no ISO 2022 designation this way: in a
+/// zh_TW locale, `中文` is `ESC % / 2 0x80 0x8b big5-0 STX 0xa4 0xa4 0xa4 0xe5`.
+fn extended_segment(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let [
+        b'%',
+        b'/',
+        b'0'..=b'4',
+        m @ 0x80..=0xff,
+        l @ 0x80..=0xff,
+        rest @ ..,
+    ] = bytes
+    else {
+        return None;
+    };
+    let len = usize::from(m - 0x80) * 128 + usize::from(l - 0x80);
+    // A segment longer than what is left ends with the bytes.
+    let (segment, after) = rest.split_at(len.min(rest.len()));
+    // A segment without STX has no name: all of it is text in an unknown encoding.
+    let (name, text) = match segment.iter().position(|&byte| byte == 0x02) {
+        Some(stx) => (&segment[..stx], &segment[stx + 1..]),
+        None => (&[][..], segment),
+    };
+    Some((name, text, after))
+}
+
+/// The encoding an extended segment names, such as `big5-0`, `gbk-0` or `iso10646-1`.
+fn named_encoding(name: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    // The X charset registry, without the encoding after its last hyphen.
+    let registry = match name.iter().rposition(|&byte| byte == b'-') {
+        Some(hyphen) => &name[..hyphen],
+        None => name,
+    };
+    if registry.eq_ignore_ascii_case(b"iso10646") {
+        // UCS-2, high byte first.
+        return Some(encoding_rs::UTF_16BE);
+    }
+    if registry.eq_ignore_ascii_case(b"big5hkscs") {
+        // The HKSCS characters are part of the encoding_rs Big5 table.
+        return Some(encoding_rs::BIG5);
+    }
+    encoding_rs::Encoding::for_label(name).or_else(|| encoding_rs::Encoding::for_label(registry))
+}
+
 /// Decodes COMPOUND_TEXT to UTF-8.
 ///
 /// GL and GR are tracked separately, starting from ASCII and the right half of
@@ -319,9 +368,13 @@ impl Decoder {
 /// - the right halves of ISO 8859-1 to -11 and -13 to -16
 /// - GB 2312, JIS X 0208, JIS X 0212 and KS C 5601, designated to GL or to GR
 /// - UTF-8 between `ESC % G` and `ESC % @`
+/// - extended segments (`ESC % / F M L name STX text`) in an encoding that
+///   [`encoding_rs`] knows by `name`, such as Big5, GBK, GB 18030 and KOI8-R, and
+///   ISO 10646-1 as UCS-2
 ///
 /// The multibyte sets are decoded with the tables of [`encoding_rs`], which also hold
-/// common vendor extensions of them. Bytes those tables cannot decode become U+FFFD.
+/// common vendor extensions of them. Bytes those tables cannot decode become U+FFFD,
+/// and so does the text of an extended segment in an encoding that is not known.
 ///
 /// An escape sequence that is not known is not interpreted: it and the bytes up to the
 /// next ESC are put in the output as ISO 8859-1 text, without the ESC.
@@ -338,31 +391,50 @@ pub fn compound_text_to_utf8(bytes: &[u8]) -> Result<String, DecodeError> {
         utf8: false,
     };
 
-    for (chunk_index, chunk) in bytes.split(|&b| b == 0x1b).enumerate() {
-        let mut text = chunk;
+    let next_esc = |bytes: &[u8]| bytes.iter().position(|&b| b == 0x1b).unwrap_or(bytes.len());
+    let first = next_esc(bytes);
+    decoder.decode(&bytes[..first], &mut result)?;
 
-        // Every chunk but the first one follows an ESC, so it starts with the rest of an
-        // escape sequence: intermediate bytes (0x20..=0x2f), then one final byte.
-        if chunk_index > 0 {
-            let final_at = chunk
-                .iter()
-                .take_while(|byte| (0x20..=0x2f).contains(*byte))
-                .count();
-            let known = chunk
-                .get(final_at)
-                .and_then(|&final_byte| decoder.escape(&chunk[..final_at], final_byte));
-
-            if known.is_some() {
-                text = &chunk[final_at + 1..];
-            } else if chunk.starts_with(b"$(") {
-                return Err(DecodeError::InvalidEncoding);
-            } else {
-                result.push_str(&encoding_rs::mem::decode_latin1(chunk));
-                continue;
+    // Each pass starts at an ESC.
+    let mut rest = &bytes[first..];
+    while let Some(after_esc) = rest.get(1..) {
+        // An extended segment holds a length, and its text may hold any byte, ESC too.
+        // It leaves GL and GR as they were.
+        if let Some((name, text, after)) = extended_segment(after_esc) {
+            match named_encoding(name) {
+                Some(encoding) => {
+                    result.push_str(&encoding.decode_without_bom_handling(text).0);
+                }
+                None if !text.is_empty() => result.push(char::REPLACEMENT_CHARACTER),
+                None => {}
             }
+            let end = next_esc(after);
+            decoder.decode(&after[..end], &mut result)?;
+            rest = &after[end..];
+            continue;
         }
 
-        decoder.decode(text, &mut result)?;
+        let end = next_esc(after_esc);
+        let chunk = &after_esc[..end];
+        rest = &after_esc[end..];
+
+        // The chunk starts with the rest of an escape sequence: intermediate bytes
+        // (0x20..=0x2f), then one final byte.
+        let final_at = chunk
+            .iter()
+            .take_while(|byte| (0x20..=0x2f).contains(*byte))
+            .count();
+        let known = chunk
+            .get(final_at)
+            .and_then(|&final_byte| decoder.escape(&chunk[..final_at], final_byte));
+
+        if known.is_some() {
+            decoder.decode(&chunk[final_at + 1..], &mut result)?;
+        } else if chunk.starts_with(b"$(") {
+            return Err(DecodeError::InvalidEncoding);
+        } else {
+            result.push_str(&encoding_rs::mem::decode_latin1(chunk));
+        }
     }
     Ok(result)
 }
@@ -844,6 +916,80 @@ mod tests {
             crate::compound_text_to_utf8(b"\x1b%G\x1b(B\xe9"),
             Err(crate::DecodeError::Utf8Error(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_extended_segments_as_xlib_writes_them() -> Result<(), crate::DecodeError> {
+        // What `Xutf8TextListToTextProperty` gives for 你好 and for "n 你" in zh_TW.UTF-8,
+        // which is what ibus-x11 commits there.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%/2\x80\x8bbig5-0\x02\xa7\x41\xa6\x6e")?,
+            "你好"
+        );
+        assert_eq!(
+            crate::compound_text_to_utf8(b"n \x1b%/2\x80\x89big5-0\x02\xa7\x41")?,
+            "n 你"
+        );
+        // zh_CN.GBK and zh_HK.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%/2\x80\x8agbk-0\x02\xc4\xe3\xba\xc3")?,
+            "你好"
+        );
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%/2\x80\x8ebig5hkscs-0\x02\xa7\x41")?,
+            "你"
+        );
+        // UCS-2, high byte first.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%/2\x80\x8diso10646-1\x02\x4f\x60")?,
+            "你"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extended_segments_keep_gl_and_gr() -> Result<(), crate::DecodeError> {
+        // The text after the segment is still GB 2312 in GL and ISO 8859-2 in GR.
+        assert_eq!(
+            crate::compound_text_to_utf8(
+                b"\x1b$(A\x44\x63\x1b-B\x1b%/2\x80\x89big5-0\x02\xa6\x6e\x1b$(A\x44\x63\xa1"
+            )?,
+            "你好你Ą"
+        );
+        assert_eq!(
+            crate::compound_text_to_utf8(
+                b"\x1b$(A\x44\x63\x1b%/2\x80\x89big5-0\x02\xa6\x6e\x44\x63"
+            )?,
+            "你好你"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extended_segment_text_can_hold_esc() -> Result<(), crate::DecodeError> {
+        // UCS-2 U+1B41 has an ESC byte, which does not end the segment.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%/2\x80\x8diso10646-1\x02\x1b\x41x")?,
+            "\u{1b41}x"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extended_segments_that_cannot_be_read() -> Result<(), crate::DecodeError> {
+        // An encoding that is not known: its text becomes one U+FFFD.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"a\x1b%/1\x80\x8cnot-known\x02\x01\x02b")?,
+            "a\u{fffd}b"
+        );
+        // A segment cut short by the end of the text.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%/2\x80\x8bbig5-0\x02\xa7\x41")?,
+            "你"
+        );
+        // Without M and L, `ESC % /` is an unknown escape sequence as before.
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b%/2big5")?, "%/2big5");
         Ok(())
     }
 }
